@@ -54,6 +54,17 @@ class BtfInterpolator:
         self.k = max(1, int(k))
         self.p = float(p)
 
+    def _weighted_average(self, values, distance):
+        if self.k == 1:
+            return values[..., 0, :]
+
+        exact = distance <= 1e-8
+        has_exact = np.any(exact, axis=-1, keepdims=True)
+        inverse = 1.0 / np.maximum(distance, 1e-8) ** self.p
+        weights = np.where(has_exact, exact.astype(np.float32), inverse.astype(np.float32))
+        weights = weights[..., np.newaxis]
+        return np.sum(values * weights, axis=-2) / np.sum(weights, axis=-2)
+
     def __call__(self, wi, wr, uv):
         # wi (..., 3) light directions
         # wr (..., 3) view directions
@@ -79,9 +90,4 @@ class BtfInterpolator:
         # Gather pixel values
         values = self.images[index, y, x].astype(np.float32)
 
-        # Weighted average with inverse distance weights
-        weights = 1 / (distance + 1e-16) ** self.p
-        weights = weights[..., np.newaxis]
-        pixel = np.sum(values * weights, axis=-2) / np.sum(weights, axis=-2)
-
-        return pixel
+        return self._weighted_average(values, distance)

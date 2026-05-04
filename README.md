@@ -6,13 +6,15 @@ Custom Mitsuba3 plugin to render measured BTF (Bidirectional Texture Function).
 
 ## BTF Data Preparation and Rendering
 
-Download [UBO2003 or ATRIUM BTF Dataset](https://cg.cs.uni-bonn.de/btfdb) and place the downloaded zip files like below. You can also locate them anywhere and point the `filename` parameter to the correct path.
+Download [UBO2003, ATRIUM, or UBO2014 BTF Dataset](https://cg.cs.uni-bonn.de/btfdb) and place the downloaded files like below. You can also locate them anywhere and point the `filename` parameter to the correct path.
 
 ```bash
 .
 ├── UBO2003
 │   ├── UBO_IMPALLA256.zip
 │   ├── ...
+├── data
+│   ├── fabric02_W400xH400_L151xV151.btf
 ├── ATRIUM
 │   ├── CEILING.zip
 │   ├── ...
@@ -29,14 +31,14 @@ After placing the BTF dataset, you can render the scenes in the `scenes/` direct
 
 | Parameter | Type      | Description                                                                                               |
 | :-------- | :-------- | :-------------------------------------------------------------------------------------------------------- |
-| filename  | string    | Path to the BTF database file (UBO2003 / ATRIUM format zip).                                              |
+| filename  | string    | Path to the BTF database file (UBO2003 / ATRIUM zip or UBO2014 DFMF `.btf`).                              |
 | scale     | float     | Scale factor applied to overall reflectance. (Default: 1.0)                                               |
 | p         | float     | Power parameter for inverse distance weighting (smoothness). Smaller = smoother. (Default: 4.0)           |
 | k         | int       | Number of nearest neighbors used for interpolation. k = 1 is equivalent to nearest neighbor. (Default: 4) |
-| gamma     | float     | Gamma correction applied to loaded texels. (Default: 2.2)                                                 |
+| gamma     | float     | Gamma correction applied to loaded 8-bit zip texels. Linear `.btf` texels skip this conversion. (Default: 2.2) |
 | to_uv     | transform | Optional UV transform. (Default: none)                                                                    |
 
-The measured BTF plugin supports two types of BTF datasets: UBO2003 and ATRIUM. Both datasets are available from [BTF Database Bonn](https://cg.cs.uni-bonn.de/btfdb). The following images show the appearance of two example materials from each dataset.
+The measured BTF plugin supports UBO2003 and ATRIUM zip datasets, plus UBO2014 DFMF `.btf` files. These datasets are available from [BTF Database Bonn](https://cg.cs.uni-bonn.de/btfdb). The following images show the appearance of two example zip-format materials.
 
 |               UBO2003 IMPALLA                |                ATRIUM CEILING                |
 | :------------------------------------------: | :------------------------------------------: |
@@ -57,11 +59,11 @@ Python:
 
 ```python
 "type": "measuredbtf",
-"filename": "UBO2003/UBO_IMPALLA256.zip",
+"filename": "data/fabric02_W400xH400_L151xV151.btf",
 "to_uv": mi.ScalarTransform4f.scale(5.0),
 ```
 
-`filename` is the name of the BTF database file in zip format.
+`filename` is the path to the BTF database file. For UBO2014 `.btf` files, the renderer samples the low-rank factorized data on demand instead of expanding all light/view images into memory.
 
 The custom python BSDF plugin can be registered in Mitsuba3 as follows:
 

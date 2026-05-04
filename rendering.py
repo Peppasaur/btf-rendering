@@ -1,4 +1,7 @@
+import argparse
+from pathlib import Path
 import time
+
 from tqdm import tqdm
 import numpy as np
 import mitsuba as mi
@@ -16,15 +19,47 @@ mi.register_bsdf("measuredbtf", lambda props: MeasuredBTF(props))
 # from scenes.matpreview.scene import scene_dict
 from scenes.simple_sphere.scene import scene_dict
 
-# Edit here to change the scene or the BTF dataset
-# scene_dict["sphere"]["bsdf"]["filename"] = "UBO2003/UBO_IMPALLA256.zip"
-# scene_dict["bsdf-matpreview"]["filename"] = "ATRIUM/CEILING.zip"
-# scene_dict["bsdf-matpreview"]["scale"] = 0.6
+DEFAULT_BTF = Path(__file__).resolve().parent / "data" / "fabric02_W400xH400_L151xV151.btf"
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Render a scene with the custom measured BTF BSDF.")
+    parser.add_argument("--btf", default=str(DEFAULT_BTF), help="Path to a UBO2003/ATRIUM zip or UBO2014 .btf file.")
+    parser.add_argument("--output", default="output.jpg", help="Output bitmap path.")
+    parser.add_argument("--spp", type=int, default=16, help="Total samples per pixel.")
+    parser.add_argument("--sample-per-pass", type=int, default=4, help="Samples per Mitsuba render pass.")
+    parser.add_argument("--k", type=int, default=4, help="Angular nearest-neighbor count for BTF interpolation.")
+    parser.add_argument("--p", type=float, default=4.0, help="Inverse-distance interpolation power.")
+    parser.add_argument("--scale", type=float, default=1.0, help="Reflectance scale applied to BTF values.")
+    parser.add_argument("--uv-scale", type=float, default=5.0, help="UV scale applied to the BTF texture.")
+    parser.add_argument("--chunk-size", type=int, default=8192, help="Maximum BTF texel lookups evaluated per chunk.")
+    parser.add_argument("--width", type=int, default=None, help="Override film width.")
+    parser.add_argument("--height", type=int, default=None, help="Override film height.")
+    return parser.parse_args()
+
+
+def configure_scene(args) -> None:
+    bsdf = scene_dict["sphere"]["bsdf"]
+    bsdf["filename"] = args.btf
+    bsdf["scale"] = args.scale
+    bsdf["k"] = args.k
+    bsdf["p"] = args.p
+    bsdf["chunk_size"] = args.chunk_size
+    bsdf["to_uv"] = mi.ScalarTransform4f.scale(args.uv_scale)
+
+    film = scene_dict["sensor"]["film"]
+    if args.width is not None:
+        film["width"] = args.width
+    if args.height is not None:
+        film["height"] = args.height
 
 
 def main():
-    spp = 16
-    sample_per_pass = 16
+    args = parse_args()
+    configure_scene(args)
+
+    spp = args.spp
+    sample_per_pass = args.sample_per_pass
     if spp % sample_per_pass != 0:
         raise ValueError("spp must be a multiple of sample_per_pass")
 
@@ -46,7 +81,7 @@ def main():
 
     print(f"Rendering finished in {(time.time() - start_time) / 60:.2f} min.")
 
-    mi.util.write_bitmap("output.jpg", img)
+    mi.util.write_bitmap(args.output, img)
 
 
 if __name__ == "__main__":
