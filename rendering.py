@@ -19,7 +19,8 @@ mi.register_bsdf("measuredbtf", lambda props: MeasuredBTF(props))
 # from scenes.matpreview.scene import scene_dict
 from scenes.simple_sphere.scene import scene_dict
 
-DEFAULT_BTF = Path(__file__).resolve().parent / "data" / "fabric02_W400xH400_L151xV151.btf"
+#DEFAULT_BTF = Path(__file__).resolve().parent / "data" / "fabric02_W400xH400_L151xV151.btf"
+DEFAULT_BTF = "/home/share/public_nas/haoran/ubo/fabric02_W400xH400_L151xV151.btf"
 
 
 def parse_args():

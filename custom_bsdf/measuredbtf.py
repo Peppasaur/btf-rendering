@@ -8,7 +8,7 @@ from .microfacet_sampling import MicrofacetSampling
 
 from .btf_interpolator import BtfInterpolator
 from .ubo2003 import Ubo2003
-from .ubo2014 import Ubo2014
+from .ubo import UBOBTFInterpolator
 
 
 def _drjit_array_to_numpy(value, components: int) -> np.ndarray:
@@ -41,7 +41,12 @@ class MeasuredBTF(MicrofacetSampling):
         self.m_transform = mi.Transform3f(to_uv.extract().matrix)
 
         if Path(self.m_filename).suffix.lower() == ".btf":
-            self.btf_interp = Ubo2014(self.m_filename, k=self.m_k, p=self.m_p, chunk_size=self.m_chunk_size)
+            self.btf_interp = UBOBTFInterpolator(
+                self.m_filename,
+                k=self.m_k,
+                p=self.m_p,
+                chunk_size=self.m_chunk_size,
+            )
             self.m_color_space = self.btf_interp.color_space
         else:
             ubo = Ubo2003(self.m_filename)

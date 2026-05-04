@@ -20,11 +20,14 @@ Directory layout expected:
         <material_name>_W400xH400_L151xV151.btf   (or resampled variant)
 """
 
+from __future__ import annotations
+
 import math
 import numpy as np
 import torch
 from torch.utils.data import IterableDataset, Dataset
 from pathlib import Path
+from scipy.spatial import KDTree
 from tqdm import tqdm
 
 
@@ -46,6 +49,121 @@ def _sph2cart(theta_deg, phi_deg):
     y = np.sin(theta) * np.sin(phi)
     z = np.cos(theta)
     return np.stack([x, y, z], axis=-1).astype(np.float32)
+
+
+class UBOBTFInterpolator:
+    """Preloaded UBO2014 sampler for Mitsuba BSDF evaluation.
+
+    This uses the same data layout as ``UBOBTFTrainDataset``: all light/view
+    images are decoded once into ``self.rgbs`` as RGB float32, and arbitrary
+    BSDF queries are answered by kNN interpolation over ``self.wi_all`` and
+    ``self.wo_all`` followed by direct texel gathering.
+    """
+
+    color_space = "linear"
+    channel_order = "BGR"
+
+    def __init__(self, btf_path: str | Path, k: int = 4, p: float = 4.0, chunk_size: int = 8192):
+        from btf_extractor import Ubo2014
+
+        self.btf_path = Path(btf_path)
+        self.k = max(1, int(k))
+        self.p = float(p)
+        self.chunk_size = max(1, int(chunk_size))
+
+        print(f"\n{'='*60}")
+        print(f"UBOBTFInterpolator  |  {self.btf_path.stem}")
+        print(f"{'='*60}")
+
+        self.btf = Ubo2014(str(self.btf_path))
+        self.H, self.W, self.C = self.btf.img_shape
+        self.n_pixels = self.H * self.W
+
+        self.angles = sorted(self.btf.angles_set)
+        self.n_angles = len(self.angles)
+        self.k = min(self.k, self.n_angles)
+
+        theta_l = np.array([a[0] for a in self.angles], dtype=np.float64)
+        phi_l = np.array([a[1] for a in self.angles], dtype=np.float64)
+        theta_v = np.array([a[2] for a in self.angles], dtype=np.float64)
+        phi_v = np.array([a[3] for a in self.angles], dtype=np.float64)
+
+        self.wi_all = _sph2cart(theta_l, phi_l)
+        self.wo_all = _sph2cart(theta_v, phi_v)
+        self._tree = KDTree(np.concatenate([self.wi_all, self.wo_all], axis=-1))
+
+        bytes_required = self.n_angles * self.n_pixels * self.C * np.dtype(np.float32).itemsize
+        print(f"Loading {self.n_angles} BTF images into memory...")
+        print(f"  Image shape: {self.H}x{self.W}, expanded RGB cache: {bytes_required / 1e9:.2f} GB")
+
+        self.rgbs = np.empty((self.n_angles, self.n_pixels, self.C), dtype=np.float32)
+        for i, a in enumerate(tqdm(self.angles, desc="Loading BTF angles")):
+            img = self.btf.angles_to_image(*a)  # BGR
+            img = img[:, :, ::-1].copy()        # BGR -> RGB
+            np.clip(img, 0.0, None, out=img)
+            self.rgbs[i] = img.reshape(self.n_pixels, self.C)
+
+        print("Loading complete.")
+        print(f"{'='*60}\n")
+
+    def _weighted_average(self, values: np.ndarray, distances: np.ndarray) -> np.ndarray:
+        if self.k == 1:
+            return values[:, 0, :]
+
+        exact = distances <= 1e-8
+        has_exact = np.any(exact, axis=-1, keepdims=True)
+        inverse = 1.0 / np.maximum(distances, 1e-8) ** self.p
+        weights = np.where(has_exact, exact.astype(np.float32), inverse.astype(np.float32))
+        return np.sum(values * weights[..., np.newaxis], axis=-2) / np.sum(weights, axis=-1, keepdims=True)
+
+    def _xy_from_uv(self, uv: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        u = uv[..., 0]
+        v = uv[..., 1]
+        x = np.clip(np.mod(u * (self.W - 1), self.W).astype(np.uint32), 0, self.W - 1)
+        y = np.clip(np.mod(v * (self.H - 1), self.H).astype(np.uint32), 0, self.H - 1)
+        return x, y
+
+    def _query_chunk(self, wi: np.ndarray, wo: np.ndarray, uv: np.ndarray) -> np.ndarray:
+        points = np.concatenate([wi, wo], axis=-1)
+        distances, angle_indices = self._tree.query(points, k=self.k, p=2, workers=-1)
+
+        distances = np.asarray(distances, dtype=np.float32)
+        angle_indices = np.asarray(angle_indices, dtype=np.int64)
+        if self.k == 1:
+            distances = distances[..., np.newaxis]
+            angle_indices = angle_indices[..., np.newaxis]
+
+        x, y = self._xy_from_uv(uv)
+        pixel_indices = (y * self.W + x).astype(np.int64)
+        rgb_neighbors = self.rgbs[angle_indices, pixel_indices[:, np.newaxis]]
+        rgb = self._weighted_average(rgb_neighbors, distances)
+        return rgb[..., ::-1].astype(np.float32, copy=False)  # RGB -> BGR
+
+    def __call__(self, wi, wo, uv) -> np.ndarray:
+        wi = np.asarray(wi, dtype=np.float32)
+        wo = np.asarray(wo, dtype=np.float32)
+        uv = np.asarray(uv, dtype=np.float32)
+
+        if wi.ndim == 1:
+            wi = wi[np.newaxis, :]
+            wo = wo[np.newaxis, :]
+            uv = uv[np.newaxis, :]
+
+        if wi.shape != wo.shape or wi.shape[:-1] != uv.shape[:-1]:
+            raise ValueError(f"wi, wo, and uv batch shapes do not match: {wi.shape}, {wo.shape}, {uv.shape}")
+        if wi.shape[-1] != 3 or uv.shape[-1] != 2:
+            raise ValueError(f"Expected wi/wo shape (*, 3) and uv shape (*, 2), got {wi.shape}, {uv.shape}")
+
+        flat_wi = wi.reshape(-1, 3)
+        flat_wo = wo.reshape(-1, 3)
+        flat_uv = uv.reshape(-1, 2)
+
+        result = np.empty((flat_wi.shape[0], self.C), dtype=np.float32)
+        for begin in range(0, flat_wi.shape[0], self.chunk_size):
+            end = min(begin + self.chunk_size, flat_wi.shape[0])
+            result[begin:end] = self._query_chunk(flat_wi[begin:end], flat_wo[begin:end], flat_uv[begin:end])
+
+        return result.reshape((*wi.shape[:-1], self.C))
 
 
 # ---------------------------------------------------------------------------
@@ -114,6 +232,8 @@ class UBOBTFTrainDataset(IterableDataset):
             img = img[:, :, ::-1].copy()         # BGR → RGB
             np.clip(img, 0.0, None, out=img)
             self.rgbs[i] = img.reshape(self.n_pixels, 3)
+
+
         print("Loading complete.")
 
         total_obs = self.n_angles * self.n_pixels
